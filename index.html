@@ -49,9 +49,6 @@ label.chk input{width:22px;height:22px;accent-color:var(--acc)}
 #scroller::-webkit-scrollbar{display:none}
 #text{padding:0 var(--side);font-size:var(--fs);line-height:var(--lh);letter-spacing:var(--ls);font-weight:600;color:#fff;word-wrap:break-word}
 #text p{margin:0 0 .5em}
-#text .w{transition:color .25s}
-#text .w.done{color:#6b6b70}
-#text .w.cur{color:var(--acc)}
 #pr.flipx #text{transform:scaleX(-1)}
 #pr.flipy #text{transform:scaleY(-1)}
 #pr.flipx.flipy #text{transform:scale(-1,-1)}
@@ -173,6 +170,7 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
     <label class="chk"><input type="checkbox" id="c_mark"> Markierung anzeigen</label>
     <h3>Scrollen</h3>
     <div class="sl"><span>Auto-Tempo</span><input type="range" id="s_spd" min="5" max="300" step="5"><output id="o_spd"></output></div>
+    <div class="sl"><span>Mitlauf (Stimme)</span><input type="range" id="s_glide" min="1" max="10" step="1"><output id="o_glide"></output></div>
     <div class="sl"><span>Fernbed.-Schritt</span><input type="range" id="s_step" min="1" max="10" step="1"><output id="o_step"></output></div>
     <div class="sl"><span>Countdown</span><input type="range" id="s_cd" min="0" max="5" step="1"><output id="o_cd"></output></div>
     <h3>Spiegeln (für Teleprompter-Glas)</h3>
@@ -202,7 +200,7 @@ const LS = {
 const toast = (m, ms = 2600) => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), ms); };
 
 /* ---------- Settings ---------- */
-const DEF = { fs:64, lh:1.35, side:8, ls:0, read:30, mark:true, spd:40, step:3, cd:3, fx:false, fy:false, lang:'de-DE', mode:'voice' };
+const DEF = { fs:64, lh:1.35, side:8, ls:0, read:30, mark:true, spd:40, glide:3, step:3, cd:3, fx:false, fy:false, lang:'de-DE', mode:'voice' };
 const S = Object.assign({}, DEF, LS.get('set', {}));
 const ACTIONS = [
   ['toggle','Start / Pause'],
@@ -241,6 +239,7 @@ function applyStyle(){
   $('#o_read').textContent = S.read+'%';
   $('#o_spd').textContent = S.spd;
   $('#o_step').textContent = S.step+' Z.';
+  $('#o_glide').textContent = S.glide <= 2 ? 'sanft' : S.glide >= 8 ? 'direkt' : S.glide;
   $('#o_cd').textContent = S.cd ? S.cd+' s' : 'aus';
   padText();
 }
@@ -249,7 +248,7 @@ const bindRange = (id, key, num = true) => {
   el.addEventListener('input', () => { const anchor = currentAnchor(); S[key] = num ? +el.value : el.value; applyStyle(); saveSet(); restoreAnchor(anchor); });
 };
 bindRange('fs','fs'); bindRange('lh','lh'); bindRange('side','side'); bindRange('ls','ls'); bindRange('read','read');
-bindRange('spd','spd'); bindRange('step','step'); bindRange('cd','cd');
+bindRange('spd','spd'); bindRange('glide','glide'); bindRange('step','step'); bindRange('cd','cd');
 const bindChk = (id, key) => { const el = $('#c_'+id); el.checked = S[key]; el.addEventListener('change', () => { S[key] = el.checked; applyStyle(); saveSet(); }); };
 bindChk('mark','mark'); bindChk('fx','fx'); bindChk('fy','fy');
 const markLang = () => document.querySelectorAll('#langs button').forEach(b => b.classList.toggle('on', b.dataset.l === S.lang));
@@ -391,7 +390,7 @@ function wordAtLine(){
 }
 
 /* ---------- Scroll engine ---------- */
-let target = 0, running = false, lastT = 0, autoPos = 0;
+let target = 0, running = false, lastT = 0, autoPos = 0, pos = 0;
 function loop(t){
   const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
   if (running && S.mode === 'auto'){
@@ -400,11 +399,17 @@ function loop(t){
   }
   const max = scroller.scrollHeight - scroller.clientHeight;
   target = Math.max(0, Math.min(max, target));
-  const d = target - scroller.scrollTop;
-  if (Math.abs(d) > 0.5){
-    const k = S.mode === 'auto' && running ? 1 : Math.min(1, dt * 6);
-    scroller.scrollTop += d * k;
+  if (touching || settling || Math.abs(scroller.scrollTop - pos) > 3){
+    pos = scroller.scrollTop;            // Finger oder Layout hat gescrollt → übernehmen
+  } else if (S.mode === 'auto' && running){
+    pos = target;
+  } else {
+    // weiches, gleichmäßiges Nachgleiten (exponentiell, framerate-unabhängig)
+    const rate = S.mode === 'voice' ? 0.8 + S.glide * 0.45 : 5;
+    pos += (target - pos) * (1 - Math.exp(-dt * rate));
+    if (Math.abs(target - pos) < 0.2) pos = target;
   }
+  if (Math.abs(scroller.scrollTop - pos) >= 0.25) scroller.scrollTop = pos;
   const p = max > 0 ? scroller.scrollTop / max : 0;
   $('#prog i').style.height = (p * 100) + '%';
   requestAnimationFrame(loop);
@@ -427,9 +432,21 @@ scroller.addEventListener('scroll', () => {
 function syncFromScroll(){
   target = scroller.scrollTop; autoPos = target;
   if (!words.length) return;
-  const i = lineStartAt(wordAtLine());
-  setCur(i, S.mode !== 'auto');   // Stimme/Manuell: Zeilenanfang exakt auf die Lesezeile
+  // Weiterlesen ab dem Anfang der Zeile an der Lesezeile – ohne Einrast-Ruck:
+  // der Text bleibt, wo du ihn losgelassen hast, und gleitet erst beim Sprechen weiter.
+  setCur(lineStartAt(wordAtLine()), false);
   jumped();
+}
+// Stimme: Scrollziel fließend aus der Position im aktuellen Satz/der Zeile
+function voiceTarget(){
+  if (!words.length) return 0;
+  if (cur >= words.length) return wordTop(words.length - 1);
+  if (cur === 0 || lineStartAt(cur) === cur) return wordTop(cur);   // Zeilenanfang genau auf der Lesezeile
+  const ls = lineStartAt(cur), top = words[ls].el.offsetTop;
+  let e = cur; while (e < words.length && Math.abs(words[e].el.offsetTop - top) < 3) e++;
+  const next = e < words.length ? words[e].el.offsetTop : top + S.fs * S.lh;
+  const frac = (cur - ls) / (e - ls);   // gesprochener Anteil der Zeile
+  return top + frac * (next - top) - readY() + 4;
 }
 // Erstes Wort der Zeile, in der Wort i steht
 function lineStartAt(i){
@@ -452,7 +469,7 @@ function setCur(i, scroll = true){
   }
   cur = i;
   if (S.mode === 'voice' && words[cur]) words[cur].el.classList.add('cur');
-  if (scroll && words.length){ target = wordTop(Math.min(cur, words.length - 1)); autoPos = target; }
+  if (scroll && words.length){ target = S.mode === 'voice' ? voiceTarget() : wordTop(Math.min(cur, words.length - 1)); autoPos = target; }
   if (script){ script.pos = cur; clearTimeout(setCur.t); setCur.t = setTimeout(saveScripts, 800); }
 }
 function clearMarks(){ for (const w of words) w.el.classList.remove('done', 'cur'); }
