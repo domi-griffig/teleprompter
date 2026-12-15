@@ -84,6 +84,12 @@ background:linear-gradient(transparent,rgba(0,0,0,.92) 30%);display:flex;gap:8px
 /* Settings sheet */
 #sheet{position:absolute;z-index:10;right:calc(12px + env(safe-area-inset-right));top:calc(64px + env(safe-area-inset-top));width:min(420px,calc(100% - 24px));max-height:calc(100% - 150px);overflow:auto;background:rgba(23,23,26,.97);border:1px solid var(--line);border-radius:18px;padding:18px;display:none}
 #sheet.on{display:block}
+html,body{overscroll-behavior:none}
+#sheet{overscroll-behavior:contain;touch-action:pan-y}
+#sheet input[type=range]{touch-action:none}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{min-height:40px;padding:0 12px;font-size:15px}
+.seg button.on{background:var(--acc);color:#000;border-color:var(--acc);font-weight:700}
 #sheet h3{margin:16px 0 6px;font-size:13px;color:var(--mute);font-weight:600}
 #sheet h3:first-child{margin-top:0}
 .sl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.6em;gap:10px;align-items:center;min-height:44px}
@@ -173,10 +179,9 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
     <label class="chk"><input type="checkbox" id="c_fx"> Horizontal spiegeln</label>
     <label class="chk"><input type="checkbox" id="c_fy"> Vertikal spiegeln</label>
     <h3>Spracherkennung</h3>
-    <div class="sl" style="grid-template-columns:7.5em minmax(0,1fr)"><span>Sprache</span>
-      <select id="s_lang" style="min-height:44px;background:#0f0f12;border:1px solid var(--line);border-radius:12px;padding:0 10px">
-        <option value="de-DE">Deutsch (DE)</option><option value="de-AT">Deutsch (AT)</option><option value="de-CH">Deutsch (CH)</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option>
-      </select></div>
+    <div class="seg" id="langs">
+      <button data-l="de-DE">Deutsch (DE)</button><button data-l="de-AT">Deutsch (AT)</button><button data-l="de-CH">Deutsch (CH)</button><button data-l="en-US">Englisch (US)</button><button data-l="en-GB">Englisch (UK)</button>
+    </div>
     <h3>Bluetooth-Fernbedienung</h3>
     <p class="hint" style="margin-top:0">Drück eine Taste auf der Fernbedienung, um sie zuzuweisen. Zuletzt erkannt: <code id="lastKey">–</code></p>
     <div class="keys" id="keys"></div>
@@ -247,8 +252,12 @@ bindRange('fs','fs'); bindRange('lh','lh'); bindRange('side','side'); bindRange(
 bindRange('spd','spd'); bindRange('step','step'); bindRange('cd','cd');
 const bindChk = (id, key) => { const el = $('#c_'+id); el.checked = S[key]; el.addEventListener('change', () => { S[key] = el.checked; applyStyle(); saveSet(); }); };
 bindChk('mark','mark'); bindChk('fx','fx'); bindChk('fy','fy');
-$('#s_lang').value = S.lang;
-$('#s_lang').addEventListener('change', e => { S.lang = e.target.value; saveSet(); if (running && S.mode === 'voice'){ stopVoice(); startVoice(); } });
+const markLang = () => document.querySelectorAll('#langs button').forEach(b => b.classList.toggle('on', b.dataset.l === S.lang));
+document.querySelectorAll('#langs button').forEach(b => b.addEventListener('click', () => {
+  S.lang = b.dataset.l; saveSet(); markLang();
+  if (running && S.mode === 'voice'){ stopVoice(); startVoice(); }
+}));
+markLang();
 
 /* ---------- Cleaning (Notion → Prompter) ---------- */
 function clean(raw, keepPara, dropHead){
@@ -575,14 +584,39 @@ function openPrompter(){
 }
 $('#back').addEventListener('click', () => { pause(); $('#sheet').classList.remove('on'); $('#pr').classList.remove('on'); $('#lib').classList.add('on'); renderList(); });
 $('#setBtn').addEventListener('click', () => { $('#sheet').classList.toggle('on'); hideUi(false); });
-$('#fsBtn').addEventListener('click', async () => {
+/* Vollbild: bleibt an, bis man es selbst über den Button ausschaltet.
+   Wirft Safari die Seite aus dem Vollbild (z. B. bei Wischgesten in den Einstellungen),
+   wird es beim nächsten Tippen automatisch wieder aktiviert. */
+let wantFs = false;
+const isFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+const canFs = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+function enterFs(){
   const el = document.documentElement;
   try {
-    if (document.fullscreenElement || document.webkitFullscreenElement){ (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
-    else if (el.requestFullscreen) await el.requestFullscreen(); else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-    else toast('Tipp: Teilen → „Zum Home-Bildschirm“ für echten Vollbildmodus.', 4000);
-  } catch(e){ toast('Tipp: Teilen → „Zum Home-Bildschirm“ für echten Vollbildmodus.', 4000); }
+    const p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : el.webkitRequestFullscreen();
+    if (p && p.catch) p.catch(() => {});
+  } catch(e){}
+}
+function fsLabel(){ $('#fsBtn').textContent = wantFs ? 'Vollbild beenden' : 'Vollbild'; }
+$('#fsBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  if (!canFs()){ toast('Tipp: Teilen → „Zum Home-Bildschirm“ für echten Vollbildmodus.', 4000); return; }
+  if (wantFs){
+    wantFs = false; fsLabel();
+    if (isFs()) try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch(x){}
+  } else { wantFs = true; fsLabel(); enterFs(); }
 });
+const onFsChange = () => {
+  if (!isFs() && wantFs) toast('Vollbild wird beim nächsten Tippen fortgesetzt.', 1800);
+  const a = currentAnchor(); setTimeout(() => restoreAnchor(a), 60);
+};
+document.addEventListener('fullscreenchange', onFsChange);
+document.addEventListener('webkitfullscreenchange', onFsChange);
+// jede Berührung zählt als Nutzergeste → Vollbild sofort wiederherstellen
+const refs = () => { if (wantFs && !isFs()) enterFs(); };
+document.addEventListener('touchend', refs, true);
+document.addEventListener('click', refs, true);
+document.addEventListener('keydown', refs, true);
 addEventListener('resize', () => { const a = currentAnchor(); restoreAnchor(a); });
 
 /* ---------- Remote / keyboard ---------- */
