@@ -412,14 +412,36 @@ function loop(t){
 requestAnimationFrame(loop);
 
 // user touch scroll → take over
-let touching = false;
-scroller.addEventListener('touchstart', () => { touching = true; }, { passive: true });
-scroller.addEventListener('touchend', () => { touching = false; syncFromScroll(); }, { passive: true });
-scroller.addEventListener('wheel', () => { clearTimeout(syncFromScroll.t); syncFromScroll.t = setTimeout(syncFromScroll, 150); }, { passive: true });
-scroller.addEventListener('scroll', () => { if (touching){ target = scroller.scrollTop; autoPos = target; } }, { passive: true });
+// Beim Wischen folgt der Text dem Finger; danach (inkl. Nachschwingen) wird
+// auf den Anfang der Zeile an der Lesezeile eingerastet und dort weitergelesen.
+let touching = false, settling = false, holdUntil = 0;
+const settle = () => { clearTimeout(settle.t); settle.t = setTimeout(() => { settling = false; syncFromScroll(); }, 140); };
+scroller.addEventListener('touchstart', () => { touching = true; settling = false; clearTimeout(settle.t); }, { passive: true });
+scroller.addEventListener('touchend', () => { touching = false; settling = true; settle(); }, { passive: true });
+scroller.addEventListener('touchcancel', () => { touching = false; settling = true; settle(); }, { passive: true });
+scroller.addEventListener('wheel', () => { settling = true; settle(); }, { passive: true });
+scroller.addEventListener('scroll', () => {
+  if (touching || settling){ target = scroller.scrollTop; autoPos = target; holdUntil = Date.now() + 700; }
+  if (settling) settle();
+}, { passive: true });
 function syncFromScroll(){
   target = scroller.scrollTop; autoPos = target;
-  if (words.length){ setCur(wordAtLine(), false); }
+  if (!words.length) return;
+  const i = lineStartAt(wordAtLine());
+  setCur(i, S.mode !== 'auto');   // Stimme/Manuell: Zeilenanfang exakt auf die Lesezeile
+  jumped();
+}
+// Erstes Wort der Zeile, in der Wort i steht
+function lineStartAt(i){
+  i = Math.max(0, Math.min(words.length - 1, i));
+  const t = words[i].el.offsetTop;
+  while (i > 0 && Math.abs(words[i - 1].el.offsetTop - t) < 3) i--;
+  return i;
+}
+// Nach einem manuellen Sprung: alte Spracheingabe verwerfen, damit der Text nicht zurückspringt
+function jumped(){
+  holdUntil = Date.now() + 700;
+  if (rec && voiceOn && running && S.mode === 'voice'){ try { rec.abort(); } catch(x){} } // onend startet frisch neu
 }
 function setCur(i, scroll = true){
   i = Math.max(0, Math.min(words.length, i));
@@ -447,6 +469,7 @@ function stepLines(n){
   let li = 0; for (let k = 0; k < ls.length; k++) if (ls[k] <= here) li = k;
   li = Math.max(0, Math.min(ls.length - 1, li + n));
   setCur(ls[li]);
+  jumped();
 }
 
 /* ---------- Voice follow ---------- */
@@ -501,6 +524,7 @@ function startVoice(){
   rec.onresult = e => {
     // Auto-Modus: auf die Stimme warten, dann losscrollen
     if (armed){ armed = false; stopVoice(); go(); return; }
+    if (touching || settling || Date.now() < holdUntil) return; // gerade gewischt/gesprungen
     if (!spoke){ spoke = true; hideUi(true); }
     let txt = '';
     for (let i = e.resultIndex; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
@@ -582,7 +606,7 @@ function pause(){
 }
 const toggle = () => (running || armed) ? pause() : play();
 $('#play').addEventListener('click', toggle);
-$('#restart').addEventListener('click', () => { clearMarks(); cur = 0; setCur(0); });
+$('#restart').addEventListener('click', () => { clearMarks(); cur = 0; setCur(0); jumped(); });
 
 /* auto-hide UI while running; tap shows it */
 let hideT = null;
@@ -661,7 +685,7 @@ function doAction(act){
     case 'prev': if (S.mode === 'auto'){ autoPos -= readY() * 0.25; } else stepLines(-S.step); break;
     case 'faster': if (S.mode === 'auto'){ S.spd = Math.min(300, S.spd + 5); $('#s_spd').value = S.spd; status('<b>Tempo</b> ' + S.spd, running); } else { const a = currentAnchor(); S.fs = Math.min(160, S.fs + 4); $('#s_fs').value = S.fs; restoreAnchor(a); } applyStyle(); saveSet(); break;
     case 'slower': if (S.mode === 'auto'){ S.spd = Math.max(5, S.spd - 5); $('#s_spd').value = S.spd; status('<b>Tempo</b> ' + S.spd, running); } else { const a = currentAnchor(); S.fs = Math.max(24, S.fs - 4); $('#s_fs').value = S.fs; restoreAnchor(a); } applyStyle(); saveSet(); break;
-    case 'top': clearMarks(); setCur(0); break;
+    case 'top': clearMarks(); setCur(0); jumped(); break;
   }
   return true;
 }
