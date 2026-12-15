@@ -499,6 +499,9 @@ function startVoice(){
   rec = new SR();
   rec.lang = S.lang; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
   rec.onresult = e => {
+    // Auto-Modus: auf die Stimme warten, dann losscrollen
+    if (armed){ armed = false; stopVoice(); go(); return; }
+    if (!spoke){ spoke = true; hideUi(true); }
     let txt = '';
     for (let i = e.resultIndex; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
     // also include a little context from earlier final results
@@ -512,10 +515,10 @@ function startVoice(){
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed'){ voiceOn = false; status('Mikrofon nicht erlaubt. In Safari: aA → Website-Einstellungen → Mikrofon erlauben.', false); }
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Spracherkennung: ' + e.error, true);
   };
-  rec.onend = () => { if (voiceOn && running){ setTimeout(() => { try { rec.start(); } catch(x){} }, 120); } };
+  rec.onend = () => { if (voiceOn && (running || armed) && rec){ setTimeout(() => { try { rec && rec.start(); } catch(x){} }, 120); } };
   voiceOn = true;
   try { rec.start(); } catch(x){}
-  status('<b>Höre zu</b> · sprich einfach los', true);
+  status('<b>Bereit</b> · fang einfach an zu sprechen', true);
   return true;
 }
 function stopVoice(){ voiceOn = false; if (rec){ try { rec.onend = null; rec.abort(); } catch(x){} rec = null; } }
@@ -524,12 +527,13 @@ const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',
 /* ---------- Status / modes / play ---------- */
 function status(html, live){ $('#stxt').innerHTML = html; $('#dot').classList.toggle('live', !!live); }
 function setMode(m){
-  const wasRunning = running; if (running) pause();
+  const wasRunning = running || armed; if (wasRunning) pause();
   S.mode = m; saveSet();
   document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   clearMarks(); if (m === 'voice') setCur(wordAtLine(), false);
   status(m === 'voice' ? 'Stimme: Text folgt deiner Sprache' : m === 'auto' ? 'Auto: gleichmäßiges Tempo' : 'Manuell: Fernbedienung oder Wischen', false);
-  if (wasRunning) play();
+  // Stimme/Auto: Mikrofon sofort scharf schalten – es geht los, sobald du sprichst
+  if (wasRunning || m !== 'manual') play();
 }
 document.querySelectorAll('#modes button').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
 
@@ -538,19 +542,33 @@ async function lockScreen(){ try { if ('wakeLock' in navigator) wakeLock = await
 function unlockScreen(){ try { wakeLock && wakeLock.release(); } catch(e){} wakeLock = null; }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) lockScreen(); });
 
-let cdTimer = null;
+let cdTimer = null, armed = false, spoke = false;
+function go(){
+  running = true; autoPos = scroller.scrollTop; lastT = 0;
+  $('#play').textContent = 'Pause';
+  if (S.mode === 'auto') status('<b>Läuft</b> · Tempo ' + S.spd, true);
+  if (S.mode === 'manual') status('<b>Manuell</b> · Fernbedienung aktiv', true);
+  if (S.mode !== 'voice' || spoke) hideUi(true);
+}
 function play(){
-  if (running) return;
-  // voice must start directly from the gesture on iOS
-  if (S.mode === 'voice'){ running = true; if (!startVoice()){ running = false; return; } }
-  const go = () => {
-    running = true; autoPos = scroller.scrollTop; lastT = 0;
-    $('#play').textContent = 'Pause';
-    if (S.mode === 'auto') status('<b>Läuft</b> · Tempo ' + S.spd, true);
-    if (S.mode === 'manual') status('<b>Manuell</b> · Fernbedienung aktiv', true);
-    hideUi(true);
-  };
+  if (running || armed) return;
   lockScreen();
+  // Mikrofon muss auf iOS direkt aus dem Tippen heraus gestartet werden
+  if (S.mode === 'voice'){
+    spoke = false; running = true;
+    if (!startVoice()){ running = false; return; }
+    go(); return;
+  }
+  // Auto: startet, sobald du zu sprechen beginnst (sonst Countdown)
+  if (S.mode === 'auto' && SR && window.isSecureContext){
+    armed = true;
+    if (startVoice()){
+      $('#play').textContent = 'Abbrechen';
+      status('<b>Wartet auf deine Stimme</b> · fang an zu sprechen', true);
+      return;
+    }
+    armed = false;
+  }
   if (S.cd && S.mode === 'auto'){
     let n = S.cd; const c = $('#count'); c.textContent = n; c.classList.add('on');
     cdTimer = setInterval(() => { n--; if (n <= 0){ clearInterval(cdTimer); c.classList.remove('on'); go(); } else c.textContent = n; }, 1000);
@@ -558,11 +576,11 @@ function play(){
 }
 function pause(){
   clearInterval(cdTimer); $('#count').classList.remove('on');
-  running = false; stopVoice(); unlockScreen();
+  running = false; armed = false; stopVoice(); unlockScreen();
   $('#play').textContent = 'Start';
   status('Pausiert', false); hideUi(false);
 }
-const toggle = () => running ? pause() : play();
+const toggle = () => (running || armed) ? pause() : play();
 $('#play').addEventListener('click', toggle);
 $('#restart').addEventListener('click', () => { clearMarks(); cur = 0; setCur(0); });
 
