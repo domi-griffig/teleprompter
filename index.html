@@ -212,8 +212,8 @@ const ACTIONS = [
 ];
 const DEFKEYS = {
   toggle:[' ','Enter','MediaPlayPause','b','.'],
-  next:['ArrowDown','PageDown','ArrowRight'],
-  prev:['ArrowUp','PageUp','ArrowLeft'],
+  next:['ArrowDown','PageDown','ArrowRight','MediaTrackNext'],
+  prev:['ArrowUp','PageUp','ArrowLeft','MediaTrackPrevious'],
   faster:['+','=','AudioVolumeUp'],
   slower:['-','AudioVolumeDown'],
   top:['Home','Escape']
@@ -382,8 +382,8 @@ function currentAnchor(){
 }
 function restoreAnchor(i){ if (i == null) return; padText(); const w = words[i]; if (w){ target = wordTop(i); scroller.scrollTop = target; } }
 function wordTop(i){ const w = words[i]; if (!w) return 0; return w.el.offsetTop - readY() + 4; }
-function wordAtLine(){
-  const y = scroller.scrollTop + readY();
+function wordAtLine(top){
+  const y = (top == null ? scroller.scrollTop : top) + readY();
   let lo = 0, hi = words.length - 1;
   while (lo < hi){ const m = (lo + hi + 1) >> 1; if (words[m].el.offsetTop <= y) lo = m; else hi = m - 1; }
   return lo;
@@ -482,7 +482,7 @@ function lineStarts(){
 }
 function stepLines(n){
   const ls = lineStarts(); if (!ls.length) return;
-  const here = wordAtLine();
+  const here = wordAtLine(target + 2);   // vom Ziel aus, damit schnelles Mehrfachdrücken sich addiert
   let li = 0; for (let k = 0; k < ls.length; k++) if (ls[k] <= here) li = k;
   li = Math.max(0, Math.min(ls.length - 1, li + n));
   setCur(ls[li]);
@@ -706,24 +706,54 @@ function doAction(act){
   }
   return true;
 }
+// iPad-Safari meldet Tasten von Bluetooth-Geräten teils als „UIKeyInput…“ oder „Unidentified“.
+// Deshalb alles auf einheitliche Namen bringen (auch über keyCode/code).
+const UIK = { UIKeyInputUpArrow:'ArrowUp', UIKeyInputDownArrow:'ArrowDown', UIKeyInputLeftArrow:'ArrowLeft', UIKeyInputRightArrow:'ArrowRight',
+  UIKeyInputPageUp:'PageUp', UIKeyInputPageDown:'PageDown', UIKeyInputEscape:'Escape', UIKeyInputHome:'Home', UIKeyInputEnd:'End',
+  Up:'ArrowUp', Down:'ArrowDown', Left:'ArrowLeft', Right:'ArrowRight', Spacebar:' ', Esc:'Escape' };
+const KC = { 13:'Enter', 32:' ', 33:'PageUp', 34:'PageDown', 35:'End', 36:'Home', 37:'ArrowLeft', 38:'ArrowUp', 39:'ArrowRight', 40:'ArrowDown',
+  27:'Escape', 174:'AudioVolumeDown', 175:'AudioVolumeUp', 176:'MediaTrackNext', 177:'MediaTrackPrevious', 179:'MediaPlayPause' };
+function keyName(e){
+  let k = e.key;
+  if (UIK[k]) return UIK[k];
+  if (!k || k === 'Unidentified' || k === 'Dead' || k === 'Process'){
+    if (KC[e.keyCode]) return KC[e.keyCode];
+    if (e.code) return e.code;
+    return 'Code' + (e.keyCode || 0);
+  }
+  if (k.length === 1 && k !== ' ') k = k.toLowerCase();
+  return k;
+}
+const keyLabel = k => k === ' ' ? 'Leertaste' : k;
+const ALIASES = { ' ':['Space'], Enter:['NumpadEnter'] };
+function matches(list, k){ return list.includes(k) || (ALIASES[k] || []).some(a => list.includes(a)); }
 document.addEventListener('keydown', e => {
-  const k = e.key;
-  $('#lastKey').textContent = k === ' ' ? 'Leertaste' : k;
+  const k = keyName(e);
+  $('#lastKey').textContent = keyLabel(k) + (e.keyCode ? ' (' + e.keyCode + ')' : '');
   if (learning){
     e.preventDefault();
     if (k !== 'Escape'){
       for (const a in KEYS) KEYS[a] = KEYS[a].filter(x => x !== k);
       KEYS[learning] = [k, ...(KEYS[learning] || [])];
-      LS.set('keys', KEYS); toast('„' + (k === ' ' ? 'Leertaste' : k) + '“ zugewiesen.');
+      LS.set('keys', KEYS); toast('„' + keyLabel(k) + '“ zugewiesen.');
     }
     learning = null; $('#learn').classList.remove('on'); renderKeys(); return;
   }
   const tag = (e.target.tagName || '').toLowerCase();
-  if ((tag === 'input' && e.target.type === 'text') || tag === 'textarea' || tag === 'select') return;
+  if ((tag === 'input' && e.target.type === 'text') || tag === 'textarea') return;
+  if (['Shift','Control','Alt','Meta','CapsLock','Tab'].includes(k)) return;
   for (const a in KEYS){
-    if (KEYS[a].includes(k)){ if (doAction(a)) e.preventDefault(); return; }
+    if (matches(KEYS[a], k)){
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat && a === 'toggle') return;          // gehaltenes Pedal: nicht dauernd an/aus
+      // fokussierten Button lösen, sonst löst Leertaste/Enter ihn zusätzlich aus
+      if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+      if (!doAction(a) && $('#lib').classList.contains('on')) toast('Pedal erkannt: „' + keyLabel(k) + '“ – öffne ein Skript, dann reagiert es.');
+      return;
+    }
   }
-});
+  toast('Taste „' + keyLabel(k) + '“ ist nicht belegt – Einstellungen → Fernbedienung → Zuweisen.', 3500);
+}, true);
 
 /* ---------- Start ---------- */
 applyStyle(); renderKeys(); renderList();
