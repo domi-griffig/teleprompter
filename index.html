@@ -182,11 +182,13 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
     </div>
     <h3>Bluetooth-Fernbedienung</h3>
     <p class="hint" style="margin-top:0">Drück eine Taste auf der Fernbedienung, um sie zuzuweisen. Zuletzt erkannt: <code id="lastKey">–</code></p>
+    <div class="row" style="margin:0 0 10px"><button class="pri" id="pedalSetup">Pedal einrichten</button></div>
+    <p class="hint" style="margin-top:0">Zweimal schnell auf Vor oder Zurück tippen springt zum Anfang des Absatzes.</p>
     <div class="keys" id="keys"></div>
     <div class="row"><button id="resetKeys">Standardtasten</button></div>
   </div>
   <div id="count"></div>
-  <div id="learn">Taste auf der Fernbedienung drücken …<br><small style="font-size:16px;color:var(--mute)">Esc oder Tippen bricht ab</small></div>
+  <div id="learn"><div><div id="learnTxt">Taste auf der Fernbedienung drücken …</div><div id="learnGot" style="font-size:18px;color:var(--acc);min-height:28px;margin-top:12px"></div><small style="font-size:16px;color:var(--mute);display:block;max-width:34em;margin:0 auto">Erscheint nichts, sendet das Pedal in diesem Modus keine Tasten: Modus am Pedal wechseln und nochmal treten.<br>Tippen auf den Bildschirm bricht ab.</small></div></div>
 </section>
 <div id="toast"></div>
 
@@ -212,13 +214,19 @@ const ACTIONS = [
 ];
 const DEFKEYS = {
   toggle:[' ','Enter','MediaPlayPause','b','.'],
-  next:['ArrowDown','PageDown','ArrowRight','MediaTrackNext'],
-  prev:['ArrowUp','PageUp','ArrowLeft','MediaTrackPrevious'],
-  faster:['+','=','AudioVolumeUp'],
-  slower:['-','AudioVolumeDown'],
+  next:['ArrowDown','PageDown','ArrowRight','MediaTrackNext','AudioVolumeUp'],
+  prev:['ArrowUp','PageUp','ArrowLeft','MediaTrackPrevious','AudioVolumeDown'],
+  faster:['+','='],
+  slower:['-'],
   top:['Home','Escape']
 };
 let KEYS = LS.get('keys', null) || JSON.parse(JSON.stringify(DEFKEYS));
+// Umstellung v2: Lautstärketasten (viele Pedale) = Vor/Zurück statt Schriftgröße
+if (LS.get('keysv', 1) < 2){
+  const mv = (k, to) => { for (const a in KEYS) KEYS[a] = (KEYS[a] || []).filter(x => x !== k); KEYS[to] = [...(KEYS[to] || []), k]; };
+  mv('AudioVolumeUp', 'next'); mv('AudioVolumeDown', 'prev');
+  LS.set('keys', KEYS); LS.set('keysv', 2);
+}
 const saveSet = () => LS.set('set', S);
 
 function applyStyle(){
@@ -260,7 +268,7 @@ markLang();
 
 /* ---------- Cleaning (Notion → Prompter) ---------- */
 function clean(raw, keepPara, dropHead){
-  let t = raw.replace(/\r\n?/g, '\n');
+  let t = raw.replace(/\r\n?/g, '\n').replace(/\u2029/g, '\n\n');   // unsichtbare Absatzmarken wieder als Absätze
   t = t.replace(/```[\s\S]*?```/g, '');                 // code blocks
   t = t.replace(/<\/?[^>]+>/g, '');                     // html tags
   t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, '');           // images
@@ -288,7 +296,8 @@ function clean(raw, keepPara, dropHead){
   const paras = []; let cur = [];
   for (const l of out){ if (!l){ if (cur.length){ paras.push(cur.join(' ')); cur = []; } } else cur.push(l); }
   if (cur.length) paras.push(cur.join(' '));
-  return keepPara ? paras.join('\n\n') : paras.join(' ');
+  // Fließtext: Absätze bleiben als unsichtbare Marke erhalten (für „Doppeltippen → Absatzanfang“)
+  return keepPara ? paras.join('\n\n') : paras.join('\u2029');
 }
 
 /* ---------- Library ---------- */
@@ -355,12 +364,13 @@ function renderText(){
   for (const p of paras){
     const pe = document.createElement('p');
     const toks = p.split(/(\s+)/);
+    let ps = true;                       // erstes Wort eines Absatzes
     for (const tk of toks){
       if (!tk) continue;
-      if (/^\s+$/.test(tk)){ pe.append(' '); continue; }
+      if (/^\s+$/.test(tk)){ if (tk.includes('\u2029')) ps = true; pe.append(' '); continue; }
       const sp = document.createElement('span'); sp.className = 'w'; sp.textContent = tk;
       const n = norm(tk);
-      if (n) words.push({ el: sp, n });
+      if (n){ words.push({ el: sp, n, ps }); ps = false; }
       pe.append(sp);
     }
     textEl.append(pe);
@@ -679,7 +689,34 @@ document.addEventListener('keydown', refs, true);
 addEventListener('resize', () => { const a = currentAnchor(); restoreAnchor(a); });
 
 /* ---------- Remote / keyboard ---------- */
-let learning = null;
+let learning = null, learnQueue = [];
+const LEARN_TXT = { next: 'Tritt jetzt auf das Pedal für VOR', prev: 'Tritt jetzt auf das Pedal für ZURÜCK' };
+function startLearn(q){ learnQueue = q.slice(); $('#learnGot').textContent = ''; nextLearn(); }
+function nextLearn(){
+  learning = learnQueue.shift() || null;
+  if (!learning){ $('#learn').classList.remove('on'); renderKeys(); return; }
+  $('#learnTxt').textContent = LEARN_TXT[learning] || ('Taste drücken für „' + (ACTIONS.find(a => a[0] === learning) || ['', learning])[1] + '“');
+  $('#learn').classList.add('on');
+}
+$('#pedalSetup').addEventListener('click', () => startLearn(['next', 'prev']));
+
+/* Absatzanfang (bei Fließtext ohne Absätze: Satzanfang) */
+function paraStart(i){
+  if (!words.length) return 0;
+  const hasPara = words.some((w, j) => j > 0 && w.ps);
+  for (let j = Math.min(i, words.length - 1); j > 0; j--){
+    if (hasPara ? words[j].ps : /[.!?…:]["'“”»«)]*$/.test(words[j - 1].el.textContent)) return j;
+  }
+  return 0;
+}
+function paragraphJump(base){
+  let i = paraStart(base);
+  if (i === base && base > 0) i = paraStart(base - 1);   // schon am Absatzanfang → vorheriger Absatz
+  setCur(i); jumped();
+  status('<b>Absatzanfang</b>', running);
+}
+const posIndex = () => S.mode === 'voice' ? Math.min(cur, words.length - 1) : lineStartAt(wordAtLine(target + 2));
+let lastTap = null;
 function renderKeys(){
   const box = $('#keys'); box.textContent = '';
   for (const [act, label] of ACTIONS){
@@ -687,11 +724,11 @@ function renderKeys(){
     const r = document.createElement('span'); r.style.display = 'flex'; r.style.gap = '6px'; r.style.alignItems = 'center'; r.style.flexWrap = 'wrap'; r.style.justifyContent = 'flex-end';
     const c = document.createElement('code'); c.textContent = (KEYS[act] || []).map(k => k === ' ' ? 'Leertaste' : k).slice(0, 3).join(', ') || '–';
     const b = document.createElement('button'); b.textContent = 'Zuweisen';
-    b.addEventListener('click', () => { learning = act; $('#learn').classList.add('on'); });
+    b.addEventListener('click', () => startLearn([act]));
     r.append(c, b); box.append(l, r);
   }
 }
-$('#learn').addEventListener('click', () => { learning = null; $('#learn').classList.remove('on'); });
+$('#learn').addEventListener('click', () => { learning = null; learnQueue = []; $('#learn').classList.remove('on'); renderKeys(); });
 $('#resetKeys').addEventListener('click', () => { KEYS = JSON.parse(JSON.stringify(DEFKEYS)); LS.set('keys', KEYS); renderKeys(); toast('Standardtasten wiederhergestellt.'); });
 
 function doAction(act){
@@ -731,13 +768,15 @@ document.addEventListener('keydown', e => {
   const k = keyName(e);
   $('#lastKey').textContent = keyLabel(k) + (e.keyCode ? ' (' + e.keyCode + ')' : '');
   if (learning){
-    e.preventDefault();
-    if (k !== 'Escape'){
-      for (const a in KEYS) KEYS[a] = KEYS[a].filter(x => x !== k);
-      KEYS[learning] = [k, ...(KEYS[learning] || [])];
-      LS.set('keys', KEYS); toast('„' + keyLabel(k) + '“ zugewiesen.');
-    }
-    learning = null; $('#learn').classList.remove('on'); renderKeys(); return;
+    e.preventDefault(); e.stopPropagation();
+    if (learning === 'wait' || e.repeat || ['Shift','Control','Alt','Meta'].includes(k)) return;
+    if (k === 'Escape'){ learning = null; learnQueue = []; $('#learn').classList.remove('on'); renderKeys(); return; }
+    for (const a in KEYS) KEYS[a] = KEYS[a].filter(x => x !== k);
+    KEYS[learning] = [k, ...(KEYS[learning] || [])];
+    LS.set('keys', KEYS);
+    $('#learnGot').textContent = 'Erkannt: „' + keyLabel(k) + '“ ✓';
+    learning = 'wait'; setTimeout(nextLearn, 900);
+    return;
   }
   const tag = (e.target.tagName || '').toLowerCase();
   if ((tag === 'input' && e.target.type === 'text') || tag === 'textarea') return;
@@ -748,6 +787,12 @@ document.addEventListener('keydown', e => {
       if (e.repeat && a === 'toggle') return;          // gehaltenes Pedal: nicht dauernd an/aus
       // fokussierten Button lösen, sonst löst Leertaste/Enter ihn zusätzlich aus
       if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+      // Doppeltippen auf Vor/Zurück → Anfang des Absatzes
+      if ((a === 'next' || a === 'prev') && $('#pr').classList.contains('on') && words.length){
+        const now = performance.now();
+        if (!e.repeat && lastTap && lastTap.k === k && now - lastTap.t < 450){ paragraphJump(lastTap.base); lastTap = null; return; }
+        lastTap = { k, t: now, base: posIndex() };
+      }
       if (!doAction(a) && $('#lib').classList.contains('on')) toast('Pedal erkannt: „' + keyLabel(k) + '“ – öffne ein Skript, dann reagiert es.');
       return;
     }
