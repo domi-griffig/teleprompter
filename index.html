@@ -49,9 +49,9 @@ label.chk input{width:22px;height:22px;accent-color:var(--acc)}
 #scroller::-webkit-scrollbar{display:none}
 #text{padding:0 var(--side);font-size:var(--fs);line-height:var(--lh);letter-spacing:var(--ls);font-weight:600;color:#fff;word-wrap:break-word}
 #text p{margin:0 0 .5em}
-#pr.flipx #text{transform:scaleX(-1)}
-#pr.flipy #text{transform:scaleY(-1)}
-#pr.flipx.flipy #text{transform:scale(-1,-1)}
+#pr.flipx #stage{transform:scaleX(-1)}
+#pr.flipy #stage{transform:scaleY(-1)}
+#pr.flipx.flipy #stage{transform:scale(-1,-1)}
 #marker{position:absolute;left:0;right:0;top:var(--read);height:0;pointer-events:none;z-index:2}
 #marker::before,#marker::after{content:"";position:absolute;top:-14px;border:14px solid transparent}
 #marker::before{left:0;border-left-color:var(--acc)}
