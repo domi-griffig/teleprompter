@@ -436,7 +436,7 @@ scroller.addEventListener('touchend', () => { touching = false; settling = true;
 scroller.addEventListener('touchcancel', () => { touching = false; settling = true; settle(); }, { passive: true });
 scroller.addEventListener('wheel', () => { settling = true; settle(); }, { passive: true });
 scroller.addEventListener('scroll', () => {
-  if (touching || settling){ target = scroller.scrollTop; autoPos = target; holdUntil = Date.now() + 700; }
+  if (touching || settling){ target = scroller.scrollTop; autoPos = target; holdUntil = Date.now() + 350; }
   if (settling) settle();
 }, { passive: true });
 function syncFromScroll(){
@@ -468,10 +468,11 @@ function lineStartAt(i){
 // Nach einem manuellen Sprung: alte Spracheingabe verwerfen, damit der Text nicht zurückspringt
 // Ohne Neustart der Erkennung (der auf dem iPad ohne Tippen scheitern kann):
 // alles bisher Gehörte wird einfach übersprungen, es zählt nur, was ab jetzt gesprochen wird.
-let heardCount = 0, skipN = 0;
+let heardCount = 0, skipN = 0, jumpGuard = false;
 function jumped(){
-  holdUntil = Date.now() + 700;
-  skipN = heardCount;
+  holdUntil = Date.now() + 350;
+  skipN = heardCount;   // alles bis hierher Gehörte zählt nicht mehr
+  jumpGuard = true;     // nächste Wörter nur ab der aktuellen Stelle werten
 }
 // Pedal während der Finger wischt oder der Text noch nachschwingt: Wischen sofort stoppen, Pedal gewinnt
 function interruptTouch(){
@@ -531,7 +532,8 @@ function same(a, b){
 function follow(spoken){
   const sw = spoken.map(norm).filter(Boolean).slice(-8);
   if (!sw.length || !words.length) return;
-  const from = Math.max(0, cur - 4), to = Math.min(words.length - 1, cur + 45);
+  // Nach einem Sprung nur rund um die neue Stelle suchen, bis die Stimme dort „eingerastet“ ist
+  const from = Math.max(0, cur - (jumpGuard ? 1 : 4)), to = Math.min(words.length - 1, cur + (jumpGuard ? 20 : 45));
   let best = -1, bestScore = 0;
   for (let j = from; j <= to; j++){
     // align tail of spoken with script ending at j
@@ -551,7 +553,7 @@ function follow(spoken){
     if (score > bestScore){ bestScore = score; best = j; }
   }
   const need = sw.length >= 3 ? 2.2 : 1.6;
-  if (best >= 0 && bestScore >= need && best + 1 >= cur - 2) setCur(best + 1);
+  if (best >= 0 && bestScore >= need && best + 1 >= cur - 2){ setCur(best + 1); jumpGuard = false; }
 }
 function startVoice(){
   if (!SR){ status('Spracherkennung wird hier nicht unterstützt – bitte Safari (iPadOS 14.5+) nutzen.', false); return false; }
@@ -566,6 +568,8 @@ function startVoice(){
     heardCount = allW.length;
     // Während/kurz nach Wischen oder Pedal-Sprung: Gehörtes verwerfen, damit der Text nicht zurückgezogen wird
     if (touching || settling || Date.now() < holdUntil){ skipN = heardCount; return; }
+    // iPad setzt die Erkennung intern manchmal zurück: dann ist alles Gehörte neu
+    if (allW.length < skipN) skipN = 0;
     const fresh = allW.slice(Math.min(skipN, allW.length));
     if (!fresh.length) return;
     if (!spoke){ spoke = true; hideUi(true); }
