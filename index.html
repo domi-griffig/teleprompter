@@ -182,6 +182,9 @@ input[type=range]{width:100%;accent-color:var(--acc);height:32px}
     <div class="seg" id="langs">
       <button data-l="de-DE">Deutsch (DE)</button><button data-l="de-AT">Deutsch (AT)</button><button data-l="de-CH">Deutsch (CH)</button><button data-l="en-US">Englisch (US)</button><button data-l="en-GB">Englisch (UK)</button>
     </div>
+    <h3>iPhone als Fernbedienung</h3>
+    <div id="rqr" style="background:#fff;border-radius:12px;padding:8px;width:184px;height:184px;margin:6px 0"></div>
+    <p class="hint" style="margin-top:0">Mit der iPhone-Kamera scannen. Oder am iPhone öffnen: <code id="rurl" style="user-select:all"></code><br>Code: <code id="rcode"></code> · <span id="rst">verbinde …</span></p>
     <h3>Bluetooth-Fernbedienung</h3>
     <p class="hint" style="margin-top:0">Drück eine Taste auf der Fernbedienung, um sie zuzuweisen. Zuletzt erkannt: <code id="lastKey">–</code></p>
     <div class="row" style="margin:0 0 10px"><button class="pri" id="pedalSetup">Pedal einrichten</button></div>
@@ -405,7 +408,7 @@ function wordAtLine(top){
 }
 
 /* ---------- Scroll engine ---------- */
-let target = 0, running = false, lastT = 0, autoPos = 0, pos = 0, layoutLock = 0, kbBurst = 0;
+let target = 0, running = false, lastT = 0, autoPos = 0, pos = 0, layoutLock = 0, kbBurst = 0, fastUntil = 0;
 const lockLayout = () => { layoutLock = performance.now() + 600; };
 function loop(t){
   const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t;
@@ -431,7 +434,7 @@ function loop(t){
     pos = target;
   } else {
     // weiches, gleichmäßiges Nachgleiten (exponentiell, framerate-unabhängig)
-    const rate = S.mode === 'voice' ? 0.8 + S.glide * 0.45 : 5;
+    const rate = performance.now() < fastUntil ? 14 : S.mode === 'voice' ? 0.8 + S.glide * 0.45 : 5;
     pos += (target - pos) * (1 - Math.exp(-dt * rate));
     if (Math.abs(target - pos) < 0.2) pos = target;
   }
@@ -847,6 +850,70 @@ document.addEventListener('keyup', e => {
     if (matches(KEYS[a] || [], k)){ e.preventDefault(); $('#lastKey').textContent = keyLabel(k) + ' (nur keyup)'; doAction(a); return; }
   }
 }, true);
+
+/* ---------- iPhone als Fernbedienung ----------
+   iPad und iPhone treffen sich über einen öffentlichen MQTT-Dienst in einem Kanal mit zufälligem Code.
+   Übertragen werden nur Befehle (vor, zurück, scrollen) – kein Skripttext. */
+const RCH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+let rcode = LS.get('rcode', '');
+if (!/^[A-Z0-9]{5}$/.test(rcode)){ rcode = Array.from({ length: 5 }, () => RCH[Math.floor(Math.random() * RCH.length)]).join(''); LS.set('rcode', rcode); }
+const RURL = location.origin + location.pathname.replace(/[^/]*$/, '') + 'remote.html#' + rcode;
+const rclients = [], rseen = new Set();
+let rgreeted = false;
+function rStatus(){
+  const ok = rclients.some(c => c.connected);
+  $('#rst').textContent = ok ? 'bereit' : 'verbinde …';
+}
+function loadScript(src){ return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.append(sc); }); }
+function remoteScroll(d){
+  if (!$('#pr').classList.contains('on')) return;
+  interruptTouch();
+  const now = performance.now();
+  fastUntil = now + 450;
+  target = Math.max(0, target + d * 1.6); autoPos = target;
+  holdUntil = Date.now() + 600; skipN = heardCount;
+  clearTimeout(remoteScroll.t); remoteScroll.t = setTimeout(remoteSettle, 400);
+}
+function remoteSettle(){
+  clearTimeout(remoteScroll.t);
+  if (!words.length) return;
+  setCur(lineStartAt(wordAtLine(target + 2)), false); jumped();
+}
+function onRemote(msg){
+  let o; try { o = JSON.parse(msg); } catch(e){ return; }
+  if (!o || typeof o.a !== 'string') return;
+  if (o.id){ if (rseen.has(o.id)) return; rseen.add(o.id); if (rseen.size > 400) rseen.clear(); }
+  if (!rgreeted){ rgreeted = true; toast('iPhone-Fernbedienung verbunden.'); }
+  hideUi(running);
+  switch (o.a){
+    case 'next': case 'prev': pedal(o.a, 'remote-' + o.a, false); break;
+    case 'para': if ($('#pr').classList.contains('on') && words.length) paragraphJump(posIndex()); break;
+    case 'toggle': doAction('toggle'); break;
+    case 'scroll': if (typeof o.d === 'number' && isFinite(o.d)) remoteScroll(Math.max(-600, Math.min(600, o.d))); break;
+    case 'scrollend': remoteSettle(); break;
+  }
+}
+async function startRemote(){
+  $('#rcode').textContent = rcode; $('#rurl').textContent = RURL;
+  try {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js');
+    const q = qrcode(0, 'M'); q.addData(RURL); q.make();
+    $('#rqr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  } catch(e){ $('#rqr').textContent = 'QR-Code konnte nicht geladen werden – Adresse unten am iPhone öffnen.'; $('#rqr').style.color = '#000'; }
+  try { await loadScript('https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js'); }
+  catch(e){ $('#rst').textContent = 'Fernbedienung nicht verfügbar (keine Verbindung)'; return; }
+  for (const url of ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt']){
+    try {
+      const c = mqtt.connect(url, { clientId: 'tpi_' + Math.random().toString(16).slice(2, 10), reconnectPeriod: 2000, connectTimeout: 8000, clean: true });
+      c.on('connect', () => { c.subscribe('daxn-prompter/' + rcode); rStatus(); });
+      c.on('close', rStatus); c.on('offline', rStatus); c.on('error', rStatus);
+      c.on('message', (t, m) => onRemote(m.toString()));
+      rclients.push(c);
+    } catch(e){}
+  }
+  rStatus();
+}
+startRemote();
 
 /* ---------- Start ---------- */
 applyStyle(); renderKeys(); renderList();

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Fernbedienung">
+<meta name="theme-color" content="#000000">
+<title>Prompter-Fernbedienung</title>
+<style>
+:root{--acc:#ffcc00;--line:#2a2a2f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:17px/1.4 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;overflow:hidden;overscroll-behavior:none}
+main{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr auto;gap:12px;padding:calc(12px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left))}
+header{display:flex;align-items:center;gap:10px}
+header b{flex:1;font-size:20px}
+#st{font-size:14px;color:#9a9aa3;display:flex;align-items:center;gap:6px}
+.dot{width:10px;height:10px;border-radius:50%;background:#ff453a}
+.dot.ok{background:#30d158}
+#pad{position:relative;border-radius:22px;background:#121214;border:1px solid var(--line);touch-action:none;display:flex;align-items:center;justify-content:center;text-align:center;color:#6b6b70;font-size:16px;padding:20px;overflow:hidden}
+#pad.act{border-color:var(--acc)}
+#pad span{pointer-events:none}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{font:inherit;color:#fff;background:#1c1c1f;border:1px solid #333;border-radius:18px;min-height:64px;font-size:19px;font-weight:600;touch-action:manipulation}
+button:active{background:#333}
+button.big{min-height:96px;font-size:26px}
+button.pri{background:var(--acc);color:#000;border-color:var(--acc)}
+#code{display:none;flex-direction:column;gap:12px;justify-content:center;padding:20px}
+#code.on{display:flex}
+input{font:inherit;font-size:28px;letter-spacing:4px;text-transform:uppercase;text-align:center;width:100%;background:#111;border:1px solid #444;border-radius:14px;color:#fff;padding:12px}
+</style>
+</head>
+<body>
+<main id="ui">
+  <header><b>Fernbedienung</b><span id="st"><span class="dot" id="dot"></span><span id="stx">verbinde …</span></span></header>
+  <div id="pad"><span>Hier wischen, um den Text am iPad zu scrollen<br><br>nach oben wischen = Text läuft weiter<br>nach unten wischen = zurück</span></div>
+  <div style="display:grid;gap:10px">
+    <div class="row">
+      <button class="big" id="prev">▲ Zurück</button>
+      <button class="big pri" id="next">▼ Vor</button>
+    </div>
+    <div class="row">
+      <button id="para">¶ Absatzanfang</button>
+      <button id="toggle">Start / Pause</button>
+    </div>
+  </div>
+</main>
+<section id="code" style="position:fixed;inset:0;background:#000">
+  <b style="font-size:24px">Code vom iPad eingeben</b>
+  <p style="color:#9a9aa3;margin:0">Am iPad im Prompter: Einstellungen → „iPhone als Fernbedienung“. Dort steht der Code (oder QR-Code scannen).</p>
+  <input id="cin" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false">
+  <button class="pri" id="cgo">Verbinden</button>
+</section>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+let code = (location.hash || '').replace('#', '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+if (!code){ try { code = localStorage.getItem('tp_remote_code') || ''; } catch(e){} }
+const clients = [];
+function setStatus(){
+  const n = clients.filter(c => c.connected).length;
+  $('#dot').classList.toggle('ok', n > 0);
+  $('#stx').textContent = n ? 'verbunden · ' + code : 'verbinde … ' + code;
+}
+function connect(){
+  if (!code || code.length < 4){ $('#code').classList.add('on'); return; }
+  try { localStorage.setItem('tp_remote_code', code); } catch(e){}
+  if (location.hash !== '#' + code) history.replaceState(null, '', '#' + code);
+  if (!window.mqtt){ $('#stx').textContent = 'Bibliothek nicht geladen – Seite neu laden'; return; }
+  for (const url of BROKERS){
+    try {
+      const c = mqtt.connect(url, { clientId: 'tpr_' + Math.random().toString(16).slice(2, 10), reconnectPeriod: 1500, connectTimeout: 6000, clean: true });
+      c.on('connect', setStatus); c.on('close', setStatus); c.on('offline', setStatus); c.on('error', setStatus);
+      clients.push(c);
+    } catch(e){}
+  }
+  setStatus();
+}
+let seq = 0;
+const sid = Math.random().toString(36).slice(2, 8);
+function send(o){
+  o.id = sid + ':' + (++seq);
+  const msg = JSON.stringify(o);
+  let sent = false;
+  for (const c of clients) if (c.connected){ c.publish('daxn-prompter/' + code, msg, { qos: 0 }); sent = true; }
+  if (!sent) $('#stx').textContent = 'nicht verbunden';
+  if (navigator.vibrate) try { navigator.vibrate(10); } catch(e){}
+}
+for (const id of ['prev', 'next', 'para', 'toggle']) $('#' + id).addEventListener('click', () => send({ a: id }));
+$('#cgo').addEventListener('click', () => { code = $('#cin').value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (code.length >= 4){ $('#code').classList.remove('on'); connect(); } });
+$('#stx').addEventListener('click', () => { $('#cin').value = code; $('#code').classList.add('on'); });
+
+/* Wischfläche: Bewegung wird gesammelt und ca. 20× pro Sekunde ans iPad geschickt */
+const pad = $('#pad');
+let lastY = null, acc = 0, flushT = null;
+const flush = () => { flushT = null; if (Math.abs(acc) >= 1){ send({ a: 'scroll', d: Math.round(acc) }); acc = 0; } };
+pad.addEventListener('pointerdown', e => { lastY = e.clientY; pad.classList.add('act'); try { pad.setPointerCapture(e.pointerId); } catch(x){} });
+pad.addEventListener('pointermove', e => {
+  if (lastY == null) return;
+  const dy = lastY - e.clientY; lastY = e.clientY;   // nach oben wischen = Text weiter
+  acc += dy;
+  if (!flushT) flushT = setTimeout(flush, 50);
+});
+const end = () => { if (lastY == null) return; lastY = null; pad.classList.remove('act'); flush(); send({ a: 'scrollend' }); };
+pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end);
+
+/* Bildschirm anlassen */
+let wl = null;
+async function wake(){ try { if ('wakeLock' in navigator) wl = await navigator.wakeLock.request('screen'); } catch(e){} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake(); });
+document.addEventListener('click', wake, { once: true });
+wake();
+connect();
+}
+</script>
+</body>
+</html>
