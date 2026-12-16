@@ -548,17 +548,35 @@ function same(a, b){
   if (a.length >= 5 && b.length >= 5 && lev1(a, b)) return true;
   return false;
 }
+function visibleRange(){
+  // erstes und letztes Wort, das vollständig im sichtbaren Bereich steht
+  const top = Math.min(pos, scroller.scrollTop), bot = Math.max(pos, scroller.scrollTop) + scroller.clientHeight;
+  const lh = S.fs * S.lh;
+  let lo = 0, hi = words.length - 1;
+  while (lo < hi){ const m = (lo + hi) >> 1; if (words[m].el.offsetTop >= top - 2) hi = m; else lo = m + 1; }
+  const a = lo;
+  lo = 0; hi = words.length - 1;
+  while (lo < hi){ const m = (lo + hi + 1) >> 1; if (words[m].el.offsetTop + lh <= bot + 2) lo = m; else hi = m - 1; }
+  return [a, Math.max(a, lo)];
+}
 function follow(spoken){
   const sw = spoken.map(norm).filter(Boolean).slice(-8);
   if (!sw.length || !words.length) return;
-  // Nach einem Sprung nur rund um die neue Stelle suchen, bis die Stimme dort „eingerastet“ ist
-  const from = Math.max(0, cur - (jumpGuard ? 1 : 4)), to = Math.min(words.length - 1, cur + (jumpGuard ? 20 : 45));
-  let best = -1, bestScore = 0;
+  // Nur Wörter suchen, die gerade auf dem Bildschirm zu sehen sind (nie weit nach unten springen).
+  // Nach einem Sprung zusätzlich nur rund um die neue Stelle, bis die Stimme dort „eingerastet“ ist.
+  const vis = visibleRange();
+  const from = Math.max(0, vis[0], cur - (jumpGuard ? 1 : 4));
+  const to = Math.max(Math.min(cur + 2, words.length - 1), Math.min(words.length - 1, vis[1], cur + (jumpGuard ? 20 : 45)));
+  let best = -1, bestScore = 0, bestM = 0;
   for (let j = from; j <= to; j++){
     // align tail of spoken with script ending at j
-    let score = 0, a = sw.length - 1, b = j, miss = 0;
+    let score = 0, a = sw.length - 1, b = j, miss = 0, m = 0;
     while (a >= 0 && b >= 0 && b >= j - 12){
-      if (same(sw[a], words[b].n)){ score += Math.min(3, 1 + words[b].n.length / 4); a--; b--; miss = 0; }
+      if (same(sw[a], words[b].n)){
+        // kurze Füllwörter (und, im, die …) zählen wenig, damit sie keine Sprünge auslösen
+        if (words[b].n.length < 4) score += 0.5; else { score += Math.min(3, 1 + words[b].n.length / 4); m++; }
+        a--; b--; miss = 0;
+      }
       else { // allow small skips on either side
         if (a > 0 && same(sw[a-1], words[b].n)) { a--; }
         else if (b > 0 && same(sw[a], words[b-1].n)) { b--; }
@@ -569,7 +587,9 @@ function follow(spoken){
     // prefer forward-nearby positions
     const dist = j - cur;
     score -= dist > 0 ? dist * 0.03 : -dist * 0.15;
-    if (score > bestScore){ bestScore = score; best = j; }
+    // Ein einzelnes passendes Wort darf nur ganz in der Nähe weiterschieben, weiter weg braucht es mindestens 2 Wörter
+    if (m < 2 && j - cur > 4) continue;
+    if (score > bestScore){ bestScore = score; best = j; bestM = m; }
   }
   const need = sw.length >= 3 ? 2.2 : 1.6;
   if (best >= 0 && bestScore >= need && best + 1 >= cur - 2){ setCur(best + 1); jumpGuard = false; }
