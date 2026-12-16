@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pedal-Test</title>
+<style>
+body{margin:0;background:#000;color:#fff;font:18px/1.5 -apple-system,Helvetica,Arial,sans-serif;padding:24px}
+h1{font-size:34px;margin:0 0 8px}
+#big{font-size:44px;font-weight:800;color:#ffcc00;min-height:60px;margin:16px 0}
+#log{font:15px/1.5 ui-monospace,Menlo,monospace;color:#ccc;white-space:pre-wrap;max-height:55vh;overflow:auto;background:#111;border-radius:12px;padding:12px}
+button{font:inherit;min-height:44px;border-radius:12px;border:1px solid #444;background:#222;color:#fff;padding:0 16px}
+</style></head><body>
+<h1>Pedal-Test</h1>
+<p>Tippe einmal auf diese Seite und tritt dann auf die Pedale: jedes einzeln, ein paar Mal. Mach danach einen Screenshot.</p>
+<div id="box" style="height:120px;overflow:auto;background:#1a1a1a;border-radius:12px;padding:10px;margin:10px 0"><div style="height:600px">Scrollbereich (Test)</div></div>
+<div id="big">Warte auf Pedal …</div>
+<button id="clr">Log leeren</button>
+<div id="log"></div>
+<script>
+{
+const L = [];
+window.PEDAL_LOG = L;
+const log = (type, o) => {
+  const e = Object.assign({ t: Math.round(performance.now()), type }, o);
+  L.push(e);
+  const line = JSON.stringify(e);
+  const el = document.getElementById('log');
+  el.textContent = line + '\n' + el.textContent;
+  if (type === 'keydown' || type.startsWith('media') || type === 'midi') document.getElementById('big').textContent = type + ': ' + (o.key || o.action || o.data || '');
+};
+for (const ty of ['keydown','keyup']) addEventListener(ty, e => { log(ty, { key: e.key, code: e.code, keyCode: e.keyCode, repeat: e.repeat, mods: [e.shiftKey&&'shift',e.ctrlKey&&'ctrl',e.altKey&&'alt',e.metaKey&&'meta'].filter(Boolean).join('+') }); }, true);
+document.getElementById('box').addEventListener('scroll', e => log('scroll-box', { top: Math.round(e.target.scrollTop) }));
+addEventListener('scroll', () => log('scroll-page', { y: Math.round(scrollY) }), true);
+addEventListener('wheel', e => log('wheel', { dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) }), { passive: true });
+for (const ty of ['pointerdown','pointerup','click','auxclick','contextmenu']) addEventListener(ty, e => log(ty, { button: e.button, ptype: e.pointerType, x: e.clientX, y: e.clientY }), true);
+document.addEventListener('visibilitychange', () => log('visibility', { state: document.visibilityState }));
+addEventListener('blur', () => log('window-blur', {}));
+addEventListener('focus', () => log('window-focus', {}));
+if ('mediaSession' in navigator){
+  for (const a of ['play','pause','previoustrack','nexttrack','seekbackward','seekforward','stop'])
+    try { navigator.mediaSession.setActionHandler(a, () => log('media', { action: a })); } catch(x){}
+}
+if (navigator.requestMIDIAccess){
+  navigator.requestMIDIAccess().then(m => {
+    const hook = () => m.inputs.forEach(i => { i.onmidimessage = ev => log('midi', { from: i.name, data: [...ev.data].join(' ') }); });
+    hook(); m.onstatechange = e => { log('midi-device', { name: e.port.name, state: e.port.state }); hook(); };
+    log('midi-ready', { inputs: [...m.inputs.values()].map(i => i.name).join(', ') || 'keine' });
+  }).catch(err => log('midi-error', { msg: String(err) }));
+}
+addEventListener('mousemove', (() => { let last = 0; return e => { const n = performance.now(); if (n - last > 250){ last = n; log('mousemove', { x: e.clientX, y: e.clientY, mx: e.movementX, my: e.movementY }); } }; })());
+addEventListener('gamepadconnected', e => log('gamepad', { id: e.gamepad.id, buttons: e.gamepad.buttons.length }));
+{ let prev = ''; setInterval(() => { for (const g of (navigator.getGamepads ? navigator.getGamepads() : [])){ if (!g) continue; const s = g.buttons.map((b, i) => b.pressed ? i : '').filter(x => x !== '').join(','); if (s !== prev){ prev = s; log('gamepad-buttons', { pressed: s || '-' }); } } }, 50); }
+document.getElementById('clr').onclick = () => { L.length = 0; document.getElementById('log').textContent = ''; };
+log('ready', {});
+}
+</script>
+</body></html>
