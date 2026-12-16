@@ -466,9 +466,19 @@ function lineStartAt(i){
   return i;
 }
 // Nach einem manuellen Sprung: alte Spracheingabe verwerfen, damit der Text nicht zurückspringt
+// Ohne Neustart der Erkennung (der auf dem iPad ohne Tippen scheitern kann):
+// alles bisher Gehörte wird einfach übersprungen, es zählt nur, was ab jetzt gesprochen wird.
+let heardCount = 0, skipN = 0;
 function jumped(){
   holdUntil = Date.now() + 700;
-  if (rec && voiceOn && running && S.mode === 'voice'){ try { rec.abort(); } catch(x){} } // onend startet frisch neu
+  skipN = heardCount;
+}
+// Pedal während der Finger wischt oder der Text noch nachschwingt: Wischen sofort stoppen, Pedal gewinnt
+function interruptTouch(){
+  if (!touching && !settling) return;
+  touching = false; settling = false; clearTimeout(settle.t);
+  const y = scroller.scrollTop; scroller.scrollTop = y;
+  target = pos = autoPos = y;
 }
 function setCur(i, scroll = true){
   i = Math.max(0, Math.min(words.length, i));
@@ -551,22 +561,23 @@ function startVoice(){
   rec.onresult = e => {
     // Auto-Modus: auf die Stimme warten, dann losscrollen
     if (armed){ armed = false; stopVoice(); go(); return; }
-    if (touching || settling || Date.now() < holdUntil) return; // gerade gewischt/gesprungen
+    const allW = [];
+    for (let i = 0; i < e.results.length; i++) allW.push(...e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean));
+    heardCount = allW.length;
+    // Während/kurz nach Wischen oder Pedal-Sprung: Gehörtes verwerfen, damit der Text nicht zurückgezogen wird
+    if (touching || settling || Date.now() < holdUntil){ skipN = heardCount; return; }
+    const fresh = allW.slice(Math.min(skipN, allW.length));
+    if (!fresh.length) return;
     if (!spoke){ spoke = true; hideUi(true); }
-    let txt = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) txt += ' ' + e.results[i][0].transcript;
-    // also include a little context from earlier final results
-    let ctx = '';
-    for (let i = Math.max(0, e.resultIndex - 1); i < e.resultIndex; i++) ctx += ' ' + e.results[i][0].transcript;
-    const all = (ctx + ' ' + txt).trim().split(/\s+/);
-    follow(all);
-    status('<b>Höre zu</b> · „' + esc(all.slice(-5).join(' ')) + '“', true);
+    follow(fresh);
+    status('<b>Höre zu</b> · „' + esc(fresh.slice(-5).join(' ')) + '“', true);
   };
   rec.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed'){ voiceOn = false; status('Mikrofon nicht erlaubt. In Safari: aA → Website-Einstellungen → Mikrofon erlauben.', false); }
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Spracherkennung: ' + e.error, true);
   };
-  rec.onend = () => { if (voiceOn && (running || armed) && rec){ setTimeout(() => { try { rec && rec.start(); } catch(x){} }, 120); } };
+  rec.onend = () => { heardCount = skipN = 0; if (voiceOn && (running || armed) && rec){ setTimeout(() => { try { rec && rec.start(); } catch(x){} }, 120); } };
+  heardCount = skipN = 0;
   voiceOn = true;
   try { rec.start(); } catch(x){}
   status('<b>Bereit</b> · fang einfach an zu sprechen', true);
@@ -710,6 +721,7 @@ function paraStart(i){
   return 0;
 }
 function paragraphJump(base){
+  interruptTouch();
   let i = paraStart(base);
   if (i === base && base > 0) i = paraStart(base - 1);   // schon am Absatzanfang → vorheriger Absatz
   setCur(i); jumped();
@@ -733,6 +745,7 @@ $('#resetKeys').addEventListener('click', () => { KEYS = JSON.parse(JSON.stringi
 
 function doAction(act){
   const vis = $('#pr').classList.contains('on'); if (!vis) return false;
+  if (act === 'next' || act === 'prev' || act === 'top') interruptTouch();
   switch (act){
     case 'toggle': toggle(); break;
     case 'next': if (S.mode === 'auto'){ autoPos += readY() * 0.25; } else stepLines(S.step); break;
