@@ -27,8 +27,7 @@ const log = (type, o) => {
   if (type === 'keydown' || type.startsWith('media') || type === 'midi') document.getElementById('big').textContent = type + ': ' + (o.key || o.action || o.data || '');
 };
 for (const ty of ['keydown','keyup']) addEventListener(ty, e => { log(ty, { key: e.key, code: e.code, keyCode: e.keyCode, repeat: e.repeat, mods: [e.shiftKey&&'shift',e.ctrlKey&&'ctrl',e.altKey&&'alt',e.metaKey&&'meta'].filter(Boolean).join('+') }); }, true);
-document.getElementById('box').addEventListener('scroll', e => log('scroll-box', { top: Math.round(e.target.scrollTop) }));
-addEventListener('scroll', () => log('scroll-page', { y: Math.round(scrollY) }), true);
+addEventListener('scroll', e => { const t = e.target; log('scroll', { el: (t && t.id) || (t === document ? 'seite' : (t && t.nodeName)), y: Math.round(t === document ? scrollY : (t.scrollTop || 0)) }); document.getElementById('big').textContent = 'Scroll: ' + ((t && t.id) || 'seite'); }, true);
 addEventListener('wheel', e => log('wheel', { dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) }), { passive: true });
 for (const ty of ['pointerdown','pointerup','click','auxclick','contextmenu']) addEventListener(ty, e => log(ty, { button: e.button, ptype: e.pointerType, x: e.clientX, y: e.clientY }), true);
 document.addEventListener('visibilitychange', () => log('visibility', { state: document.visibilityState }));
